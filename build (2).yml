@@ -1,0 +1,340 @@
+name: Build Hollow Troop APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - name: Write the game
+        run: |
+          mkdir game && cd game
+          cat > project.godot <<'X'
+          config_version=5
+          [application]
+          config/name="The Hollow Troop"
+          run/main_scene="res://main.tscn"
+          [rendering]
+          renderer/rendering_method="gl_compatibility"
+          renderer/rendering_method.mobile="gl_compatibility"
+          textures/vram_compression/import_etc2_astc=true
+          [xr]
+          openxr/enabled=true
+          shaders/enabled=true
+          X
+          cat > export_presets.cfg <<'X'
+          [preset.0]
+          name="Quest"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          export_path="../HollowTroop.apk"
+          [preset.0.options]
+          gradle_build/use_gradle_build=true
+          architectures/arm64-v8a=true
+          package/unique_name="com.hollow.troop"
+          package/name="The Hollow Troop"
+          xr_features/xr_mode=1
+          X
+          cat > main.tscn <<'X'
+          [gd_scene load_steps=2 format=3]
+          [ext_resource type="Script" path="res://main.gd" id="1"]
+          [node name="Main" type="Node3D"]
+          script = ExtResource("1")
+          X
+          cat > main.gd <<'X'
+          extends Node3D
+
+          var origin = XROrigin3D.new()
+          var cam = XRCamera3D.new()
+          var hands = []
+          var boxes = []
+          var monkeys = []
+          var bells = []
+          var vel = Vector3.ZERO
+          var noise = 0.0
+          var rung = 0
+          var dead = 0.0
+          var beat = 0.0
+          var sign_text = Label3D.new()
+          var lamp = OmniLight3D.new()
+          var sounds = {}
+
+          func _ready():
+              var xr = XRServer.find_interface("OpenXR")
+              if xr and xr.is_initialized():
+                  DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+                  get_viewport().use_xr = true
+              var env = Environment.new()
+              env.background_mode = Environment.BG_COLOR
+              env.background_color = Color.BLACK
+              env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+              env.ambient_light_color = Color(0.05, 0.06, 0.09)
+              env.fog_enabled = true
+              env.fog_light_color = Color.BLACK
+              env.fog_density = 0.09
+              var we = WorldEnvironment.new()
+              we.environment = env
+              add_child(we)
+              add_child(origin)
+              origin.add_child(cam)
+              lamp.omni_range = 9.0
+              lamp.light_color = Color(1.0, 0.85, 0.6)
+              cam.add_child(lamp)
+              for side in ["left_hand", "right_hand"]:
+                  var c = XRController3D.new()
+                  c.tracker = side
+                  origin.add_child(c)
+                  var m = ball(self, 0.09, Vector3.ZERO, Color(0.25, 0.16, 0.1))
+                  hands.append({"c": c, "m": m, "touch": false, "anchor": Vector3.ZERO})
+              sounds = {"slap": tone(90, 0.15, 0.7), "bell": tone(660, 1.8, 0.0), "scream": tone(520, 1.3, 0.6), "heart": tone(50, 0.2, 0.0)}
+              block(Vector3(0, -0.5, 0), Vector3(30, 1, 30), Color(0.12, 0.11, 0.1))
+              for s in [-1, 1]:
+                  block(Vector3(15 * s, 2, 0), Vector3(1, 4, 30), Color(0.15, 0.17, 0.16))
+                  block(Vector3(0, 2, 15 * s), Vector3(30, 4, 1), Color(0.15, 0.17, 0.16))
+              var rng = RandomNumberGenerator.new()
+              rng.seed = 13
+              for i in 45:
+                  var p = Vector3(rng.randf_range(-13, 13), 0, rng.randf_range(-13, 13))
+                  if p.length() > 3.0:
+                      var h = rng.randf_range(0.5, 2.5)
+                      block(p + Vector3(0, h / 2, 0), Vector3(rng.randf_range(0.6, 2.0), h, rng.randf_range(0.6, 2.0)), Color(0.2, 0.13, 0.09))
+              for p in [Vector3(-12, 0.8, -12), Vector3(12, 0.8, -12), Vector3(-12, 0.8, 12), Vector3(12, 0.8, 12), Vector3(0, 0.8, -13)]:
+                  var b = ball(self, 0.22, p, Color(1.0, 0.7, 0.1), 1.5)
+                  bells.append(b)
+              sign_text.pixel_size = 0.004
+              sign_text.position = Vector3(0, 1.3, -2)
+              add_child(sign_text)
+              restart()
+
+          func mat(color, glow = 0.0):
+              var m = StandardMaterial3D.new()
+              m.albedo_color = color
+              if glow > 0.0:
+                  m.emission_enabled = true
+                  m.emission = color
+                  m.emission_energy_multiplier = glow
+              return m
+
+          func part(parent, mesh, pos, color, glow = 0.0):
+              var n = MeshInstance3D.new()
+              n.mesh = mesh
+              n.material_override = mat(color, glow)
+              n.position = pos
+              parent.add_child(n)
+              return n
+
+          func ball(parent, r, pos, color, glow = 0.0):
+              var s = SphereMesh.new()
+              s.radius = r
+              s.height = r * 2
+              return part(parent, s, pos, color, glow)
+
+          func limb(parent, a, b, r, color):
+              var c = CapsuleMesh.new()
+              c.radius = r
+              c.height = a.distance_to(b) + r * 2
+              var n = part(parent, c, (a + b) / 2, color)
+              n.quaternion = Quaternion(Vector3.UP, (b - a).normalized())
+
+          func block(pos, size, color):
+              var m = BoxMesh.new()
+              m.size = size
+              m.subdivide_width = int(size.x)
+              m.subdivide_depth = int(size.z)
+              part(self, m, pos, color)
+              boxes.append(AABB(pos - size / 2, size))
+
+          func push_out(p, r):
+              for b in boxes:
+                  var g = b.grow(r)
+                  if g.has_point(p):
+                      var lo = p - g.position
+                      var hi = g.end - p
+                      var best = 99.0
+                      var move = Vector3.ZERO
+                      for i in 3:
+                          if lo[i] < best:
+                              best = lo[i]
+                              move = Vector3.ZERO
+                              move[i] = -lo[i]
+                          if hi[i] < best:
+                              best = hi[i]
+                              move = Vector3.ZERO
+                              move[i] = hi[i]
+                      p += move
+              return p
+
+          func monkey(pos):
+              var m = Node3D.new()
+              m.position = pos
+              add_child(m)
+              var fur = Color(0.07, 0.05, 0.045)
+              var skin = Color(0.45, 0.38, 0.34)
+              limb(m, Vector3(0, 0.45, 0.1), Vector3(0, 1.05, -0.1), 0.22, fur)
+              ball(m, 0.21, Vector3(0, 1.35, -0.25), fur)
+              ball(m, 0.16, Vector3(0, 1.32, -0.37), skin)
+              ball(m, 0.11, Vector3(0, 1.19, -0.45), Color(0.05, 0, 0))
+              for i in range(-3, 4):
+                  limb(m, Vector3(i * 0.025, 1.25, -0.54), Vector3(i * 0.025, 1.21, -0.55), 0.007, Color(0.85, 0.8, 0.6))
+              for s in [-1, 1]:
+                  ball(m, 0.055, Vector3(0.07 * s, 1.39, -0.5), Color.BLACK)
+                  ball(m, 0.016, Vector3(0.07 * s, 1.39, -0.56), Color(1, 0.95, 0.85), 4.0)
+                  ball(m, 0.08, Vector3(0.22 * s, 1.42, -0.22), skin)
+                  var elbow = Vector3(0.75 * s, 0.85, -0.15)
+                  var wrist = Vector3(0.65 * s, 0.08, -0.55)
+                  limb(m, Vector3(0.18 * s, 1.0, -0.1), elbow, 0.07, fur)
+                  limb(m, elbow, wrist, 0.055, fur)
+                  for f in 4:
+                      limb(m, wrist, wrist + Vector3((f - 1.5) * 0.07, -0.06, -0.25), 0.015, skin)
+              monkeys.append(m)
+
+          func tone(freq, length, grit):
+              var w = AudioStreamWAV.new()
+              w.format = AudioStreamWAV.FORMAT_16_BITS
+              w.mix_rate = 22050
+              var data = PackedByteArray()
+              var n = int(22050 * length)
+              data.resize(n * 2)
+              for i in n:
+                  var t = i / 22050.0
+                  var wave = sin(TAU * freq * t * (1.0 + grit * 0.1 * sin(t * 90))) + 0.4 * sin(TAU * freq * 2.76 * t)
+                  var v = lerp(wave * 0.6, randf_range(-1, 1), grit * 0.6) * (1.0 - float(i) / n)
+                  data.encode_s16(i * 2, int(clamp(v, -1, 1) * 26000))
+              w.data = data
+              return w
+
+          func play(key, pos):
+              var a = AudioStreamPlayer3D.new()
+              a.stream = sounds[key]
+              a.position = pos
+              a.unit_size = 6.0
+              add_child(a)
+              a.finished.connect(a.queue_free)
+              a.play()
+
+          func restart():
+              for m in monkeys:
+                  m.queue_free()
+              monkeys.clear()
+              for b in bells:
+                  b.visible = true
+              rung = 0
+              vel = Vector3.ZERO
+              noise = 0.0
+              origin.position = Vector3.ZERO
+              monkey(Vector3(0, 0, -9))
+              sign_text.text = "RING 5 BELLS\nDRAG YOURSELF WITH YOUR ARMS\nTHEY MOVE WHEN YOU LOOK AWAY\nTHEY HEAR YOU SLAP"
+
+          func _physics_process(dt):
+              if dead > 0.0:
+                  dead -= dt
+                  if dead <= 0.0:
+                      restart()
+                  return
+              var move = Vector3.ZERO
+              var touching = 0
+              for h in hands:
+                  var want = h.c.global_position
+                  var solid = push_out(want, 0.08)
+                  if solid != want:
+                      if not h.touch:
+                          h.touch = true
+                          h.anchor = solid
+                          var speed = h.c.get_pose().linear_velocity.length() if h.c.get_pose() else 0.0
+                          if speed > 1.2:
+                              noise = 3.0
+                              play("slap", solid)
+                      move += h.anchor - want
+                      touching += 1
+                  if h.touch and want.distance_to(h.anchor) > 0.45:
+                      h.touch = false
+                  elif h.touch and solid == want and want.y > h.anchor.y + 0.04:
+                      h.touch = false
+                  h.m.global_position = h.anchor if h.touch else want
+              if touching > 0:
+                  move /= touching
+                  vel = vel.lerp((move / dt).limit_length(6.0), 0.3)
+              else:
+                  vel.y -= 9.8 * dt
+                  move = vel * dt
+              origin.position += move
+              var head = cam.global_position
+              var fixed = push_out(head, 0.2)
+              if fixed.y < 0.35:
+                  fixed.y = 0.35
+              if fixed != head:
+                  origin.position += fixed - head
+                  vel *= 0.8
+
+          func _process(dt):
+              var head = cam.global_position
+              var look = -cam.global_transform.basis.z
+              noise = max(noise - dt, 0.0)
+              lamp.light_energy = 1.2 if randf() > 0.03 else 0.1
+              var nearest = 99.0
+              for h in hands:
+                  for b in bells:
+                      if b.visible and h.m.global_position.distance_to(b.position) < 0.4:
+                          b.visible = false
+                          rung += 1
+                          noise = 6.0
+                          play("bell", b.position)
+                          sign_text.text = ""
+                          if rung < 5:
+                              var far = Vector3(-signf(head.x + 0.1) * 13, 0, -signf(head.z + 0.1) * 13)
+                              monkey(far)
+                          else:
+                              sign_text.text = "THE DOOR IS WHERE YOU WOKE UP. GO."
+              for m in monkeys:
+                  var to = Vector3(head.x - m.position.x, 0, head.z - m.position.z)
+                  var d = to.length()
+                  nearest = min(nearest, d)
+                  var seen = look.dot((m.position + Vector3.UP - head).normalized()) > 0.6 and noise <= 0.0
+                  if not seen and dead <= 0.0:
+                      var speed = 1.0 + rung * 0.2 + (1.2 if noise > 0.0 else 0.0)
+                      var next = m.position + to.normalized() * speed * dt
+                      next = push_out(next + Vector3.UP, 0.3) - Vector3.UP
+                      m.position = Vector3(next.x, 0, next.z)
+                      if d > 0.1:
+                          m.look_at(m.position + to, Vector3.UP)
+                      m.rotation.z = sin(Time.get_ticks_msec() * 0.025) * 0.08
+                  if d < 0.75 and abs(head.y - m.position.y - 1.0) < 1.2 and dead <= 0.0:
+                      dead = 2.5
+                      var face = head + look * 0.45
+                      m.position = face - Vector3(0, 1.3, 0)
+                      m.look_at(m.position - Vector3(look.x, 0, look.z), Vector3.UP)
+                      m.position -= m.basis * Vector3(0, 0, -0.45)
+                      play("scream", face)
+              if rung >= 5 and Vector2(head.x, head.z).length() < 1.5 and dead <= 0.0:
+                  restart()
+                  sign_text.text = "YOU GOT OUT."
+              beat -= dt
+              if beat <= 0.0 and nearest < 8.0:
+                  play("heart", head)
+                  beat = clamp(nearest / 6.0, 0.3, 1.3)
+          X
+      - name: Build the APK
+        run: |
+          V=4.6-stable
+          URL=https://github.com/godotengine/godot/releases/download/$V
+          wget -q $URL/Godot_v${V}_linux.x86_64.zip $URL/Godot_v${V}_export_templates.tpz
+          unzip -q Godot_v${V}_linux.x86_64.zip
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          unzip -q Godot_v${V}_export_templates.tpz
+          mv templates ~/.local/share/godot/export_templates/4.6.stable
+          keytool -genkeypair -keystore $PWD/debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -validity 9999 -dname CN=Debug
+          cat > ~/.config/godot/editor_settings-4.6.tres <<X
+          [gd_resource type="EditorSettings" format=3]
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          X
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH=$PWD/debug.keystore
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          ./Godot_v${V}_linux.x86_64 --headless --path game --import
+          ./Godot_v${V}_linux.x86_64 --headless --path game --install-android-build-template --export-debug Quest ../HollowTroop.apk
+          test -f HollowTroop.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: HollowTroop, path: HollowTroop.apk}
